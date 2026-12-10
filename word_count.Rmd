@@ -1,5 +1,5 @@
 ---
-title: "Word count analysis"
+title: "Project data analysis report"
 author: "Group 7"
 output: pdf_document
 ---
@@ -9,45 +9,281 @@ knitr::opts_chunk$set(fig.width = 6, fig.height = 3.5,
                       out.width = "70%", fig.align = "center")
 ```
 
-## Load libraries and data
+## Introduction
+
+We compare a Furhat robot framed as a Golem with the same robot presented as a conversational robot (normal condition), four participants each.
+How does this mythological framing affect self-disclosure and perceived trust and intrusiveness?
+
+**RQ1:** Trust and intrusiveness
+
+- H1a: Perceived trust will differ between conditions.
+- H1b: Perceived intrusiveness will differ between conditions.
+
+**RQ2:** Self-disclosure
+
+- H2a: The length of self-disclosure will differ between conditions.
+- H2b: The depth of self-disclosure will differ between conditions.
+
+## Load libraries
 
 ```{r, message=FALSE}
 library(tidyverse)
 library(rstatix)
-
-dat <- read_csv("data/depth.csv", show_col_types = FALSE) %>%
-  mutate(condition = factor(condition, levels = c("normal", "golem")))
-
-nrow(dat)
-dat %>% count(participant, condition)
-dat %>% count(is_first_answer)
-dat %>% count(condition, after_generic)
 ```
 
-## Word count per participant
+## Questionnaire data cleaning
+
+Trust scores are means of the available MDMT items (0--7), with "Does Not Fit" treated as missing.
+A benevolent score requires at least three of its four items; one Golem participant answered only two, so their benevolent and combined trust scores are excluded.
+Results are reported for two combined scores (trust: mean of the sincere and benevolent scores; intrusiveness: mean of the three items, 1--7) and for their components.
+
+```{r}
+stopifnot(getRversion() >= "4.6.0") # exact rank tests with ties
+
+sincere_items <- c("truthful", "genuine", "sincere", "frank")
+benevolent_items <- c("benevolent", "kind", "considerate", "goodwill")
+trust_items <- c(sincere_items, benevolent_items)
+
+# full column names of the trust items, labelled with the short names
+trust_cols <- set_names(
+  paste0("Your impressions of the robot [",
+         str_replace(trust_items, "goodwill", "has goodwill"), "]"),
+  trust_items)
+
+read_csv("data/questionnaire.csv", col_types = cols(.default = "c")) %>%
+  select(id = `Participant ID`,
+         gender = contains("gender"),
+         age_group = contains("age group"),
+         english = contains("spoken English"),
+         robot_experience = contains("social robot"),
+         ai_frequency = contains("how often"),
+         ai_support = contains("emotional support"),
+         all_of(trust_cols),
+         intrusion_ = starts_with("Your experience"), # intrusion_1 to _3
+         mystical = contains("mystical"),
+         familiarity = contains("myths")) %>%
+  mutate(
+    # "O4" (letter O) and "01" become "P04" and "P01"
+    participant = sprintf("P%02d", as.integer(str_replace(id, "^O", "0"))),
+    across(all_of(trust_items), ~ as.numeric(na_if(.x, "Does Not Fit"))),
+    across(c(english, starts_with("intrusion"), mystical, familiarity),
+           as.numeric),
+    sincere_trust = rowMeans(pick(all_of(sincere_items)), na.rm = TRUE),
+    # benevolent trust needs at least 3 of its 4 items
+    benevolent_n = rowSums(!is.na(pick(all_of(benevolent_items)))),
+    benevolent_trust = if_else(
+      benevolent_n >= 3,
+      rowMeans(pick(all_of(benevolent_items)), na.rm = TRUE), NA),
+    trust = (sincere_trust + benevolent_trust) / 2
+  ) %>%
+  # condition comes from the conversation file
+  left_join(distinct(read_csv("data/depth.csv", show_col_types = FALSE),
+                     participant, condition),
+            by = "participant") %>%
+  select(-id) %>%
+  write_csv("data/questionnaire_cleaned.csv")
+```
+
+## Load up the data
+
+```{r, message=FALSE}
+dat_conversation <- read_csv("data/depth.csv") %>%
+  mutate(condition = factor(condition, levels = c("normal", "golem")))
+
+dat_questionnaire <- read_csv("data/questionnaire_cleaned.csv") %>%
+  mutate(condition = factor(condition, levels = c("normal", "golem")))
+
+stopifnot(nrow(dat_questionnaire) == 8, !anyNA(dat_questionnaire$condition),
+          !anyDuplicated(dat_questionnaire$participant))
+
+nrow(dat_conversation)
+dat_conversation %>% count(participant, condition)
+dat_conversation %>% count(is_first_answer)
+dat_conversation %>% count(condition, after_generic)
+```
+
+## Basic demographics
+
+```{r}
+dat_questionnaire %>% count(condition, gender)
+dat_questionnaire %>% count(condition, age_group)
+dat_questionnaire %>% count(condition, robot_experience)
+dat_questionnaire %>% count(condition, ai_frequency)
+dat_questionnaire %>% count(condition, ai_support)
+```
+
+## Equivalence check
+
+```{r}
+dat_questionnaire %>%
+  group_by(condition) %>%
+  summarise(english_median = median(english),
+            familiarity_median = median(familiarity))
+```
+
+Compared descriptively only, given the sample size.
+Gender was balanced, but the normal group had more robot experience (3 vs. 1 of 4) and rated their spoken English higher (median 6.5 vs. 5).
+
+## Manipulation check
+
+```{r}
+dat_questionnaire %>% group_by(condition) %>% summarise(median = median(mystical))
+dat_questionnaire %>% wilcox_test(mystical ~ condition, exact = TRUE)
+```
+
+The difference in perceived mysticism was not significant (p = .429), so we further checked the open descriptions of the robot's character, two of four Golem participants called it mysterious (one also mentioned fantasy), while none in the normal condition did, instead describing it in terms such as kind, friendly or confident. The other two Golem participants described it as advanced or as hard to describe, somewhat intrusive and strange.
+
+## RQ1: Trust and intrusiveness ratings
+
+Perceived intrusiveness is measured with one primary item (I1, "intrusive"), which tests H1b.
+Two study-specific items, on unwanted personalness (I2) and pressure to disclose (I3), are analysed separately as exploratory measures; the three items do not form a validated scale and are not combined.
+
+### Descriptive statistics
+
+```{r}
+# Combined trust
+dat_questionnaire %>%
+  group_by(condition) %>%
+  summarise(trust_m = mean(trust, na.rm = TRUE),
+            trust_sd = sd(trust, na.rm = TRUE))
+
+# Trust subscales
+dat_questionnaire %>%
+  group_by(condition) %>%
+  summarise(sincere_m = mean(sincere_trust),
+            sincere_sd = sd(sincere_trust),
+            benevolent_m = mean(benevolent_trust, na.rm = TRUE),
+            benevolent_sd = sd(benevolent_trust, na.rm = TRUE))
+
+# Intrusiveness items
+dat_questionnaire %>%
+  group_by(condition) %>%
+  summarise(i1_m = mean(intrusion_1), i1_sd = sd(intrusion_1),
+            i2_m = mean(intrusion_2), i2_sd = sd(intrusion_2),
+            i3_m = mean(intrusion_3), i3_sd = sd(intrusion_3))
+```
+
+```{r, fig.width = 8}
+dat_questionnaire %>%
+  select(condition,
+         `1. Combined trust` = trust,
+         `2. Sincere` = sincere_trust,
+         `3. Benevolent` = benevolent_trust) %>%
+  pivot_longer(-condition, names_to = "measure", values_to = "score",
+               values_drop_na = TRUE) %>%
+  ggplot(aes(x = condition, y = score, fill = condition)) +
+  geom_boxplot(alpha = 0.5, outlier.shape = NA) +
+  geom_point(size = 2) +
+  facet_wrap(~ measure, nrow = 1) +
+  coord_cartesian(ylim = c(0, 7)) +
+  labs(x = "Condition", y = "Trust score (0-7)") +
+  theme(legend.position = "none")
+```
+
+```{r, fig.width = 8}
+dat_questionnaire %>%
+  select(condition,
+         `1. Intrusive (I1)` = intrusion_1,
+         `2. Too personal (I2, exploratory)` = intrusion_2,
+         `3. Pressure (I3, exploratory)` = intrusion_3) %>%
+  pivot_longer(-condition, names_to = "measure", values_to = "score",
+               values_drop_na = TRUE) %>%
+  ggplot(aes(x = condition, y = score, fill = condition)) +
+  geom_boxplot(alpha = 0.5, outlier.shape = NA) +
+  geom_point(size = 2) +
+  facet_wrap(~ measure, nrow = 1) +
+  coord_cartesian(ylim = c(1, 7)) +
+  labs(x = "Condition", y = "Intrusiveness rating (1-7)") +
+  theme(legend.position = "none")
+```
+
+### Normality check
+
+```{r}
+dat_questionnaire %>%
+  group_by(condition) %>%
+  summarise(trust_p = shapiro.test(trust)$p.value,
+            sincere_p = shapiro.test(sincere_trust)$p.value,
+            benevolent_p = shapiro.test(benevolent_trust)$p.value)
+
+dat_questionnaire %>%
+  group_by(condition) %>%
+  summarise(
+    # not computable when all ratings are identical
+    i1_p = if (n_distinct(intrusion_1) > 1) shapiro.test(intrusion_1)$p.value
+           else NA,
+    i2_p = shapiro.test(intrusion_2)$p.value,
+    i3_p = shapiro.test(intrusion_3)$p.value)
+```
+
+Normality was violated in the normal condition for benevolent trust (p = .018) and I2 (p = .024), and could not be tested for I1 in the Golem condition (all ratings 5).
+Mann-Whitney U tests are therefore used for all measures.
+
+### Mann-Whitney U tests
+
+```{r}
+# Primary outcomes (Holm-corrected together)
+bind_rows(
+  dat_questionnaire %>% wilcox_test(trust ~ condition, exact = TRUE),
+  dat_questionnaire %>% wilcox_test(intrusion_1 ~ condition, exact = TRUE)) %>%
+  adjust_pvalue(method = "holm") %>%
+  add_significance("p.adj")
+
+# Trust subscales (Holm-corrected together)
+bind_rows(
+  dat_questionnaire %>% wilcox_test(sincere_trust ~ condition, exact = TRUE),
+  dat_questionnaire %>% wilcox_test(benevolent_trust ~ condition, exact = TRUE)) %>%
+  adjust_pvalue(method = "holm") %>%
+  add_significance("p.adj")
+
+# Exploratory items (uncorrected)
+bind_rows(
+  dat_questionnaire %>% wilcox_test(intrusion_2 ~ condition, exact = TRUE),
+  dat_questionnaire %>% wilcox_test(intrusion_3 ~ condition, exact = TRUE))
+
+# Effect sizes
+bind_rows(
+  dat_questionnaire %>% wilcox_effsize(trust ~ condition),
+  dat_questionnaire %>% wilcox_effsize(sincere_trust ~ condition),
+  dat_questionnaire %>% wilcox_effsize(benevolent_trust ~ condition),
+  dat_questionnaire %>% wilcox_effsize(intrusion_1 ~ condition),
+  dat_questionnaire %>% wilcox_effsize(intrusion_2 ~ condition),
+  dat_questionnaire %>% wilcox_effsize(intrusion_3 ~ condition))
+```
+
+Neither primary outcome differed significantly: combined trust (W = 4, p = .629, r = 0.27) and I1 (W = 4, p = .429, r = 0.54), both with Holm-adjusted p = .857.
+H1a and H1b are not supported.
+The trust subscales did not differ either: sincere (p = .886, r = 0.10) and benevolent (p = .743, r = 0.21).
+The exploratory items showed no significant difference: I2 (p = .514, r = 0.32) and I3 (p = .686, r = 0.21), uncorrected.
+
+## RQ2: Self-disclosure
+
+### H2a: Amount of self-disclosure
+
+#### Word count per participant
 
 ```{r}
 # Three data scopes
-scopes <- bind_rows(
-  dat %>% filter(is_first_answer) %>% mutate(scope = "1. First answers"),
-  dat %>% mutate(scope = "2. All answers"),
-  dat %>% filter(!after_generic) %>% mutate(scope = "3. Excl. generic follow-ups")
+dat_conversation_scopes <- bind_rows(
+  dat_conversation %>% filter(is_first_answer) %>% mutate(scope = "1. First answers"),
+  dat_conversation %>% mutate(scope = "2. All answers"),
+  dat_conversation %>% filter(!after_generic) %>% mutate(scope = "3. Excl. generic follow-ups")
 )
 
 # Mean word count per participant and scope
-wc_person <- scopes %>%
+dat_conversation_count <- dat_conversation_scopes %>%
   group_by(scope, participant, condition) %>%
   summarise(n_answers = n(),
             mean_words = mean(words_clean),
             .groups = "drop")
 
-wc_person %>% print(n = Inf)
+dat_conversation_count %>% print(n = Inf)
 ```
 
-## Descriptive statistics
+#### Descriptive statistics
 
 ```{r}
-wc_person %>%
+dat_conversation_count %>%
   group_by(scope, condition) %>%
   summarise(n = n(),
             median = median(mean_words),
@@ -60,7 +296,7 @@ wc_person %>%
 ```
 
 ```{r, fig.width = 8}
-wc_person %>%
+dat_conversation_count %>%
   ggplot(aes(x = condition, y = mean_words, fill = condition)) +
   geom_boxplot(alpha = 0.5, outlier.shape = NA) +
   geom_point(size = 2) +
@@ -69,35 +305,124 @@ wc_person %>%
   theme(legend.position = "none")
 ```
 
-## Normality check
+#### Normality check
 
 ```{r}
-wc_person %>%
+dat_conversation_count %>%
   group_by(scope, condition) %>%
   shapiro_test(mean_words)
 ```
 
 Shapiro–Wilk tests were used to check whether participants' mean word counts were normally distributed within each condition. In the normal condition, word counts deviated from normality for all answers (W = 0.65, p = .003) and after excluding generic follow-ups (W = 0.65, p = .003), mainly because one participant (P04) gave much shorter answers than the others. For first answers, neither condition deviated significantly from normality (normal: p = .874; golem: p = .177). However, with only four participants per condition, the Shapiro–Wilk test has very little power, so a non-significant result does not show that the data are normally distributed. Mann–Whitney U tests were therefore used for all three data scopes, which also keeps the results directly comparable across scopes.
 
-## Mann-Whitney U tests
+#### Mann-Whitney U tests
 
 ```{r}
-wc_person %>%
+dat_conversation_count %>%
   group_by(scope) %>%
   wilcox_test(mean_words ~ condition) %>%
   add_significance()
 
-wc_person %>%
+dat_conversation_count %>%
   group_by(scope) %>%
   wilcox_effsize(mean_words ~ condition)
 ```
 
 Mann–Whitney U tests showed no significant difference in word count between the two conditions for first answers (W = 10, p = .686, r = 0.20), all answers (W = 9, p = .886, r = 0.10), or after excluding generic follow-ups (W = 9, p = .886, r = 0.10). All effect sizes were small.
+H2a is not supported.
+
+### H2b: Disclosure depth
+
+Each answer was coded 1 (no disclosure), 2 (limited) or 3 (deep) by a human coder and an LLM coder (Claude), both blind to condition.
+Inter-rater agreement across 71 independently coded answers was 80.3% (Cohen's $\kappa$ = 0.59, moderate), and the human coder's scores with 4 revised after reviewing disagreements, were used in the analysis.
+
+#### Depth per participant
+
+```{r}
+# Mean depth per participant and scope, using the human coder's scores
+dat_conversation_depth <- dat_conversation_scopes %>%
+  group_by(scope, participant, condition) %>%
+  summarise(mean_depth = mean(depth_hxl), .groups = "drop")
+```
+
+#### Descriptive statistics
+
+```{r}
+dat_conversation_depth %>%
+  group_by(scope, condition) %>%
+  summarise(n = n(), median = median(mean_depth), mean = mean(mean_depth),
+            sd = sd(mean_depth), .groups = "drop")
+```
+
+```{r, fig.width = 8}
+dat_conversation_depth %>%
+  ggplot(aes(x = condition, y = mean_depth, fill = condition)) +
+  geom_boxplot(alpha = 0.5, outlier.shape = NA) +
+  geom_point(size = 2) +
+  facet_wrap(~ scope) +
+  labs(x = "Condition", y = "Mean disclosure depth (1-3)") +
+  theme(legend.position = "none")
+```
+
+#### Normality check
+
+```{r}
+dat_conversation_depth %>%
+  group_by(scope, condition) %>%
+  shapiro_test(mean_depth)
+```
+
+Normality was violated in the normal condition for all answers and excluding generic follow-ups (both p = .001), so Mann-Whitney U tests are used, as for word count.
+
+#### Mann-Whitney U tests
+
+```{r}
+dat_conversation_depth %>%
+  group_by(scope) %>%
+  wilcox_test(mean_depth ~ condition, exact = TRUE)
+
+dat_conversation_depth %>%
+  group_by(scope) %>%
+  wilcox_effsize(mean_depth ~ condition)
+```
+
+There was no significant difference in depth for first answers (p = .971, r = 0.05), all answers (p = .086, r = 0.68) or excluding generic follow-ups (p = .257, r = 0.55).
+H2b is not supported.
+
+### Qualitative result
+
+Comparing the conversation transcripts and open questionnaire responses in between conditions, the main worries concerned studies, thesis work or job seeking (three of four participants each), and leisure topics such as sport, games and films recurred. However, expressions of confusion, complaints, requests to skip and refusals were more frequent in the Golem condition (nine answers vs. two), and six of these nine followed the generic fallback question, which points to technical issues. Deep disclosures occurred in both conditions (three answers from three normal participants, four from two Golem participants), including one clear mention of loneliness in the Golem condition. When describing the robot, normal participants tended to use terms such as kind, friendly or confident, whereas two Golem participants called it mysterious and one found it intrusive and strange.
 
 ## Conclusion
 
+### Trust and intrusiveness (RQ1)
+
+No significant differences in trust or intrusiveness.
+Descriptively, Golem participants rated the conversation as somewhat more intrusive (I1 means 5.00 vs. 4.25).
+In the exploratory items, they also found it more personal than wanted (I2 means 4.75 vs. 3.50) but reported less pressure to share (I3 means 3.25 vs. 4.00).
+Combined trust was somewhat higher in the Golem condition (5.00 vs. 4.59, with one incomplete score excluded).
+
+### Self-disclosure (RQ2)
+
 Descriptively, participants in the normal condition said more per answer than participants in the Golem condition across all three data scopes (medians 31.3–31.4 vs. 17.1–22.7 words). However, the conditions overlapped considerably, and Mann–Whitney U tests found no significant differences, with small effect sizes. Mythological framing therefore did not measurably change the amount of self-disclosure in this sample.
 
-The group difference was smallest for first answers, which respond to identical protocol questions in both conditions, and largest for all answers. Excluding answers that followed the generic follow-up ("Could you tell me a little more about that?") narrowed the gap (Golem median from 17.1 to 20.3 words). This suggests that part of the lower word count in the Golem condition came from the uneven distribution of generic follow-ups (8 in the Golem vs. 1 in the normal condition), caused by API failures rather than by the framing itself.
+The group difference was smallest for first answers, which respond to identical protocol questions in both conditions, and largest for all answers. Excluding answers that followed the generic follow-up ("Could you tell me a little more about that?") narrowed the gap (Golem median from 17.1 to 20.3 words). This suggests that part of the lower word count in the Golem condition came from the uneven distribution of generic follow-ups (8 in the Golem vs. 1 in the normal condition), caused by API failures instead the framing itself.
 
-With four participants per condition, the analysis has very low statistical power, so these results should be treated as exploratory: the absence of a significant difference does not show that the conditions are equivalent.
+Disclosure depth showed no significant difference either.
+It was similar for first answers (means 2.00 normal vs. 1.92 Golem) and lower in the Golem condition for all answers (1.72 vs. 1.97), a gap that narrowed when answers after generic follow-ups were excluded (1.84 vs. 1.97).
+
+## Discussion
+
+We asked how framing a companion robot as a Golem affects people's self-disclosure and their perceived trust and intrusiveness. None of the quantitative comparisons showed a significant difference, so no hypothesis was supported.
+
+Golem participants found the robot's questions somewhat more intrusive. The exploratory items suggest that the conversation also felt more personal than they wanted, yet not more pressuring. They also said less per answer and, when all answers were considered, disclosed less deeply. Taken together, these patterns do not suggest that the mythological framing invited more self-disclosure in this study, and if anything point towards slightly more reserved conversations.
+
+Two issues limit how far this pattern can be attributed to the framing.
+First, the manipulation may have been weak, where Golem participants rated the robot as only somewhat more mystical but not significantly, although two of them described it as mysterious and no normal participant did.
+Second, technical problems may have affected the results. Three participants (two Golem, one normal) wrote that they had to speak louder, were not heard, or were interrupted. Compared with the other five, they rated the robot lower on sincere trust (means 3.53 vs. 4.85), benevolent trust (4.38 vs. 5.30, with one incomplete score excluded) and, to a smaller degree, mystical character (3.67 vs. 4.40); all three rated it 5 for intrusiveness (I1), and their answers were much shorter (13.1 vs. 28.6 words). Because these problems were more common in the Golem condition, their influence cannot be separated from that of the framing.
+
+Differences in depth, and to a smaller extent in word count, narrowed when answers following this question were excluded, and participants who reported technical problems tended to trust the robot less and disclose less.
+
+In both conditions, participants talked about similar concerns, mainly studies and work, and some disclosed personal difficulties. This suggests that willingness to share may depend more on the questions asked and on the individual than on how the robot is presented, although our data cannot test this.
+
+Future work should make the follow-up generation reliable, make sure the manipulation effective before the main study and recruit a substantially larger sample.
