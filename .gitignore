@@ -6,3 +6,16 @@
 .Ruserdata
 
 data
+
+# Local rendered reports and figures may contain participant results.
+/outputs/questionnaire_trust.png
+/outputs/questionnaire_intrusiveness.png
+/outputs/questionnaire_mystical.png
+/outputs/问卷分析_从打开到整合.md
+/outputs/问卷分析_从打开到整合.html
+/questionnaire_analysis.html
+/questionnaire_analysis.pdf
+/questionnaire_analysis_files/
+/questionnaire_analysis_cache/
+/questionnaire_analysis.knit.md
+/questionnaire_analysis.utf8.md
