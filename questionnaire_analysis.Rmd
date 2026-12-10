@@ -1,0 +1,507 @@
+---
+title: "Ask the Golem: questionnaire analysis"
+author: "Yakun Zhang | Group 7"
+date: "2026-12-10"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
+    code_folding: show
+    theme: readable
+    self_contained: true
+---
+
+```{r q_setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = TRUE,
+                      fig.width = 8, fig.height = 4.5, fig.align = "center")
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+# Exact tests with tied scores need the newer implementation in R 4.6.
+if (getRversion() < "4.6.0") {
+  stop("Use R 4.6.0 or later: this report needs exact rank tests with ties.")
+}
+dir.create("data/derived", recursive = TRUE, showWarnings = FALSE)
+dir.create("outputs", showWarnings = FALSE)
+q_fmt <- function(x) sprintf("%.2f", x)
+q_p <- function(x) ifelse(x < .001, "< .001", paste0("= ", sprintf("%.3f", x)))
+```
+
+# Scope and study design
+
+This report covers questionnaire responses: participant background, perceived
+mystical character, the **Sincere** and **Benevolent** dimensions of trust, and
+three separate intrusiveness items. Conversation length and disclosure depth
+will be analysed in the group's conversation section.
+
+Each participant had one individual appointment and experienced one condition.
+The first four appointments used the normal presentation; the next four used
+the Golem presentation. Appointments ran from midday to approximately 17:00.
+**Condition was therefore aligned with earlier versus later session time, and
+was not randomly assigned.** Comparisons describe these two groups. They cannot
+separate presentation effects from participant differences or time/order effects.
+
+This is a post-collection exploratory analysis, not a preregistered plan. The
+earlier proposal described a 12-item Moral Trust score; the questionnaire actually
+administered two complete four-item subscales. We analyse them separately here.
+All three focal outcome comparisons (Sincere, Benevolent and primary
+intrusiveness) receive a Holm correction. This updates the earlier plan for two
+tests. It should be reflected in the final Methods section.
+
+# Import and check the data
+
+## Read the two files
+
+Both files are read as text first. This preserves IDs such as `01`. The depth
+file is used **only for the participant-to-condition mapping** in this report;
+its conversation rows are not treated as additional participants.
+
+```{r q_import}
+q_raw <- read.csv("data/questionnaire.csv", colClasses = "character",
+                  check.names = FALSE, na.strings = "", fileEncoding = "UTF-8-BOM")
+q_depth_map <- read.csv("data/depth.csv", colClasses = "character",
+                        check.names = FALSE, fileEncoding = "UTF-8-BOM") %>%
+  select(participant, condition) %>% distinct()
+```
+
+## Give the columns short names
+
+This named list is a codebook: the left side is the short R name; the right
+side is the exact question in the CSV. If a form question changes, R stops
+instead of accidentally reading a different column.
+
+```{r q_column_names}
+q_columns <- c(
+  consent = "Do you voluntarily agree to take part in this study?",
+  participant_raw = "Participant ID",
+  gender = "How do you describe your gender?",
+  age_group = "What is your age group?",
+  english = "How would you rate your ability to express yourself in spoken English?",
+  robot_experience = "Before today, have you interacted with a physical social robot?",
+  ai_frequency = "Over the past six months, how often have you used conversational AI for casual or personal conversations?",
+  ai_support = "Over the past six months, have you used conversational AI to talk about personal concerns or seek emotional support?",
+  truthful = "Your impressions of the robot [truthful]",
+  benevolent = "Your impressions of the robot [benevolent]",
+  genuine = "Your impressions of the robot [genuine]",
+  kind = "Your impressions of the robot [kind]",
+  sincere = "Your impressions of the robot [sincere]",
+  considerate = "Your impressions of the robot [considerate]",
+  frank = "Your impressions of the robot [frank]",
+  goodwill = "Your impressions of the robot [has goodwill]",
+  intrusion_1 = "Your experience of the conversation [I found the robot's questions and responses intrusive.]",
+  intrusion_2 = "Your experience of the conversation [The conversation became more personal than I wanted.]",
+  intrusion_3 = "Your experience of the conversation [I felt pressured to share more than I wanted to.]",
+  identity_text = "How would you describe the robot's character or identity?",
+  mystical = "I perceived the robot as mystical.",
+  myth_familiarity = "How familiar are you with myths or metaphors about artificial intelligence?",
+  comment_text = "Is there anything else you would like to tell us about the interaction? (optional)"
+)
+stopifnot(all(unname(q_columns) %in% names(q_raw)))
+q_data <- q_raw[, unname(q_columns)]
+names(q_data) <- names(q_columns)
+```
+
+## Match participant IDs and conditions
+
+The observed typing variants `O4`, `O5` and `O8` use the letter O. We map these
+explicitly to `04`, `05` and `08`, retain the originals, and match the resulting
+`Pxx` identifiers against the coding file. No condition is inferred from CSV
+row position. The mapping should be checked against the session log at team review.
+
+```{r q_match_ids}
+q_id <- trimws(q_data$participant_raw)
+q_id_fixes <- c("O4" = "04", "O5" = "05", "O8" = "08")
+q_fix <- q_id %in% names(q_id_fixes)
+q_id[q_fix] <- unname(q_id_fixes[q_id[q_fix]])
+stopifnot(!anyNA(q_id), all(grepl("^[0-9]{1,2}$", q_id)))
+q_data$participant <- sprintf("P%02d", as.integer(q_id))
+
+# One questionnaire and one condition per participant are required.
+stopifnot(!anyDuplicated(q_data$participant),
+          !anyDuplicated(q_depth_map$participant),
+          !anyNA(q_depth_map),
+          all(q_depth_map$condition %in% c("normal", "golem")),
+          setequal(q_data$participant, q_depth_map$participant))
+q_data <- left_join(q_data, q_depth_map, by = "participant")
+stopifnot(!anyNA(q_data$consent), all(q_data$consent == "Yes, I agree"))
+q_data$condition <- factor(q_data$condition, levels = c("normal", "golem"))
+
+q_id_audit <- q_data %>% select(participant_raw, participant, condition)
+write.csv(q_id_audit, "data/derived/id_mapping.csv", row.names = FALSE)
+knitr::kable(q_data %>% count(condition, name = "Participants"))
+```
+
+There are **`r nrow(q_data)` participants**, with
+`r sum(q_data$condition == "normal")` in normal and
+`r sum(q_data$condition == "golem")` in Golem. All supplied questionnaire rows
+were retained. The ID audit is saved locally, without printing individual IDs here.
+
+## Convert ratings to numbers
+
+MDMT uses **0–7**, with “Does Not Fit” treated as missing (`NA`), not as zero.
+The intrusiveness, mystical and familiarity ratings use **1–7**. The checks
+below reject unexpected text and values outside the permitted ranges.
+
+```{r q_numeric}
+q_trust_items <- c("truthful", "genuine", "sincere", "frank",
+                   "benevolent", "kind", "considerate", "goodwill")
+q_other_ratings <- c("english", "intrusion_1", "intrusion_2", "intrusion_3",
+                     "mystical", "myth_familiarity")
+for (q_name in c(q_trust_items, q_other_ratings)) {
+  q_value <- trimws(q_data[[q_name]])
+  q_allowed <- if (q_name %in% q_trust_items) as.character(0:7) else as.character(1:7)
+  q_missing <- is.na(q_value) | q_value == ""
+  if (q_name %in% q_trust_items) q_missing <- q_missing | q_value == "Does Not Fit"
+  stopifnot(all(q_missing | q_value %in% q_allowed))
+  q_value[q_missing] <- NA_character_
+  q_data[[q_name]] <- as.numeric(q_value)
+}
+
+q_missing_table <- data.frame(
+  Item = c(q_trust_items, q_other_ratings),
+  Missing = sapply(q_data[c(q_trust_items, q_other_ratings)], function(x) sum(is.na(x)))
+)
+knitr::kable(q_missing_table[q_missing_table$Missing > 0, ], row.names = FALSE,
+             caption = "Items with missing ratings (including Does Not Fit)")
+```
+
+# Calculate the questionnaire scores
+
+The two trust dimensions follow the [MDMT v2 scoring instructions](https://research.clps.brown.edu/SocCogSci/Measures/MDMT_v2_%282025%29_Full_scale.pdf):
+
+- **Sincere:** average of truthful, genuine, sincere and frank.
+- **Benevolent:** average of benevolent, kind, considerate and has goodwill.
+
+We average the available ratings and record how many items contribute. A person
+with no valid items receives `NA`, not a score. We do not present these as the
+complete 12-item Moral Trust scale, and we do not reverse any items.
+
+Intrusiveness items remain separate:
+
+| Variable | Item | Role |
+|:--|:--|:--|
+| intrusion_1 | I found the robot's questions and responses intrusive. | Focal intrusiveness outcome |
+| intrusion_2 | The conversation became more personal than I wanted. | Exploratory description |
+| intrusion_3 | I felt pressured to share more than I wanted to. | Exploratory description |
+
+The three intrusiveness items are not treated as a validated composite scale.
+
+```{r q_scores}
+q_sincere_items <- c("truthful", "genuine", "sincere", "frank")
+q_benevolent_items <- c("benevolent", "kind", "considerate", "goodwill")
+q_data$sincere_n <- rowSums(!is.na(q_data[q_sincere_items]))
+q_data$benevolent_n <- rowSums(!is.na(q_data[q_benevolent_items]))
+q_data$sincere_score <- rowMeans(q_data[q_sincere_items], na.rm = TRUE)
+q_data$benevolent_score <- rowMeans(q_data[q_benevolent_items], na.rm = TRUE)
+q_data$sincere_score[q_data$sincere_n == 0] <- NA_real_
+q_data$benevolent_score[q_data$benevolent_n == 0] <- NA_real_
+
+q_score_coverage <- q_data %>%
+  count(condition, sincere_n, benevolent_n, name = "Participants")
+knitr::kable(q_score_coverage, caption = "Number of valid items per trust dimension")
+```
+
+The official guide treats Does Not Fit as missing but does not state a
+minimum item count for a subscale. A later sensitivity check requires at least
+three of four items; that stricter rule is **our additional check**, not an MDMT rule.
+
+# Participant background
+
+With a small sample, counts are more informative than tests of demographic
+“equivalence”. Nonsignificant background tests would not establish that the
+groups were equivalent. Age is recorded in groups, so no mean age is calculated.
+
+```{r q_background}
+q_background <- q_data %>%
+  select(condition, gender, age_group, robot_experience, ai_frequency, ai_support) %>%
+  pivot_longer(-condition, names_to = "Variable", values_to = "Response") %>%
+  mutate(Response = ifelse(is.na(Response), "Missing", Response)) %>%
+  count(Variable, Response, condition) %>%
+  pivot_wider(names_from = condition, values_from = n, values_fill = 0)
+knitr::kable(q_background, caption = "Participant background: counts by condition")
+
+q_background_ratings <- q_data %>%
+  select(condition, english, myth_familiarity) %>%
+  pivot_longer(-condition, names_to = "Measure", values_to = "Rating") %>%
+  group_by(Measure, condition) %>%
+  summarise(n = sum(!is.na(Rating)),
+            Median = median(Rating, na.rm = TRUE),
+            Min = min(Rating, na.rm = TRUE), Max = max(Rating, na.rm = TRUE),
+            .groups = "drop")
+knitr::kable(q_background_ratings, caption = "Background ratings: median and observed range")
+```
+
+Myth/metaphor familiarity was collected after the interaction. It is a
+self-reported background measure, not a verified pre-interaction baseline.
+We do not fit a model with multiple background covariates to eight observations.
+
+# Describe the ratings
+
+One dot represents one participant. Horizontal black bars show the median.
+Dots are moved slightly sideways so that repeated ratings remain visible;
+their vertical positions are the actual scores. No person is counted more than once
+in a given measure.
+
+```{r q_descriptives}
+q_labels <- c(sincere_score = "Sincere trust", benevolent_score = "Benevolent trust",
+              intrusion_1 = "Intrusiveness I1", intrusion_2 = "Unwanted personalness I2",
+              intrusion_3 = "Pressure to disclose I3", mystical = "Mystical perception")
+q_long <- q_data %>%
+  select(participant, condition, all_of(names(q_labels))) %>%
+  pivot_longer(all_of(names(q_labels)), names_to = "measure", values_to = "score") %>%
+  mutate(label = factor(unname(q_labels[measure]), levels = unname(q_labels)))
+q_descriptives <- q_long %>%
+  group_by(measure, label, condition) %>%
+  summarise(n = sum(!is.na(score)), Missing = sum(is.na(score)),
+            Mean = mean(score, na.rm = TRUE), SD = sd(score, na.rm = TRUE),
+            Median = median(score, na.rm = TRUE),
+            Q1 = quantile(score, .25, na.rm = TRUE),
+            Q3 = quantile(score, .75, na.rm = TRUE), .groups = "drop")
+knitr::kable(select(q_descriptives, -measure), digits = 2,
+             caption = "Scores by condition; Q1 and Q3 delimit the interquartile range")
+
+q_plot <- function(q_measures, q_limits, q_y_label) {
+  q_points <- filter(q_long, measure %in% q_measures) %>%
+    group_by(condition, label) %>%
+    mutate(plot_x = as.numeric(condition) + seq(-.18, .18, length.out = n())) %>%
+    ungroup()
+  ggplot(q_points, aes(y = score, colour = condition)) +
+    stat_summary(aes(x = as.numeric(condition)), fun = median, geom = "crossbar",
+                 width = .45, colour = "black") +
+    geom_point(aes(x = plot_x), size = 3, alpha = .9) +
+    facet_wrap(~label, nrow = 1) +
+    scale_x_continuous(breaks = c(1, 2), labels = c("normal", "golem"), limits = c(.5, 2.5)) +
+    scale_colour_manual(values = c(normal = "#226A8F", golem = "#A55024")) +
+    scale_y_continuous(breaks = seq(q_limits[1], q_limits[2]), limits = q_limits) +
+    labs(x = "Presentation condition", y = q_y_label,
+         caption = "Each dot = one participant; black bar = median") +
+    theme_minimal(base_size = 12) + theme(legend.position = "none")
+}
+```
+
+# Manipulation check: mystical perception
+
+The rating checks whether the presentation was perceived as mystical. It does
+not by itself show that participants recognised the Golem story specifically.
+The open identity question provides additional descriptive context.
+
+```{r q_mystical_plot, fig.height=4}
+q_mystical_plot <- q_plot("mystical", c(1, 7), "Mystical rating (1–7)")
+q_mystical_plot
+```
+
+```{r q_mystical_test}
+q_mystical_normal <- q_data$mystical[q_data$condition == "normal"]
+q_mystical_golem <- q_data$mystical[q_data$condition == "golem"]
+q_mystical_test <- wilcox.test(q_mystical_golem, q_mystical_normal,
+                              paired = FALSE, alternative = "two.sided", exact = TRUE)
+q_mystical_test
+```
+
+The median mystical rating was **`r q_fmt(median(q_mystical_normal, na.rm=TRUE))`**
+in normal and **`r q_fmt(median(q_mystical_golem, na.rm=TRUE))`** in Golem.
+The exact two-sided rank test gave *p* `r q_p(q_mystical_test$p.value)`.
+This diagnostic comparison is separate from the three focal outcome comparisons.
+It is not a criterion for excluding participants.
+
+For a reproducible descriptive review of the open answers, the code below counts
+explicit occurrences of “mystic”, “mysterious”, “myth”, “fantasy” or “golem”. This is
+an **analyst-defined keyword summary**, not validated qualitative coding and not
+an automatic judgement of whether a participant understood the manipulation.
+Responses without those words can still convey a relevant impression. The team
+should also read the full answers in the local review file.
+
+```{r q_identity_review}
+q_identity_pattern <- "\\b(mystic[a-z]*|mysterious[a-z]*|myth[a-z]*|fantasy|golem)\\b"
+q_identity_review <- q_data %>%
+  select(participant, condition, identity_text, comment_text) %>%
+  mutate(identity_answered = !is.na(identity_text) & trimws(identity_text) != "",
+         explicit_myth_keyword = identity_answered &
+           grepl(q_identity_pattern, identity_text, ignore.case = TRUE, perl = TRUE))
+q_identity_counts <- q_identity_review %>% group_by(condition) %>%
+  summarise(Answers = sum(identity_answered),
+            Explicit_keyword = sum(explicit_myth_keyword), .groups = "drop")
+knitr::kable(q_identity_counts)
+write.csv(q_identity_review, "data/derived/open_response_review.csv", row.names = FALSE)
+```
+
+# Trust and intrusiveness comparisons
+
+## Why use rank tests?
+
+Each person experienced only one condition, so these are **independent-group**
+comparisons, not paired tests. The sample is small and the ratings are bounded
+with repeated values. We use two-sided exact Wilcoxon rank-sum tests (also called
+Mann–Whitney tests), with ties handled by R 4.6. We do not use a normality test on
+four scores to choose a method.
+
+These tests compare ranks/distributions; they are not automatically tests of a
+difference in medians. Their permutation calculation assumes that group labels
+are exchangeable under the null. Because condition was fixed by session block,
+that assumption is not guaranteed by random assignment: the *p* values are
+**exploratory model-based references**, not proof of a causal framing effect.
+
+Three focal tests are considered together: Sincere, Benevolent and I1. Holm
+adjustment accounts for these three comparisons. I2 and I3 are described
+separately without additional significance claims. This follows the distinction
+between the focal intrusiveness item and the two study-specific exploratory items.
+
+```{r q_trust_plot, fig.height=4}
+q_trust_plot <- q_plot(c("sincere_score", "benevolent_score"), c(0, 7),
+                       "MDMT dimension score (0–7)")
+q_trust_plot
+```
+
+```{r q_intrusiveness_plot, fig.height=4}
+q_intrusion_plot <- q_plot(c("intrusion_1", "intrusion_2", "intrusion_3"),
+                           c(1, 7), "Agreement rating (1–7)")
+q_intrusion_plot
+```
+
+## Tests and size of the observed differences
+
+The function below repeats the same calculation for each focal measure. For the
+mean difference and Cliff's delta, **positive means higher scores in Golem**.
+Cliff's delta compares every Golem score with every normal score: the proportion
+of pairs where Golem is higher minus the proportion where it is lower. Ties
+contribute zero. It ranges from -1 to +1 and is a descriptive effect-size estimate.
+
+```{r q_outcome_tests}
+q_compare <- function(q_variable, q_frame = q_data) {
+  q_normal <- na.omit(q_frame[[q_variable]][q_frame$condition == "normal"])
+  q_golem <- na.omit(q_frame[[q_variable]][q_frame$condition == "golem"])
+  if (length(q_normal) < 2 || length(q_golem) < 2) stop("Too few valid scores.")
+  q_test <- wilcox.test(q_golem, q_normal, paired = FALSE,
+                        alternative = "two.sided", exact = TRUE)
+  q_delta <- mean(sign(outer(q_golem, q_normal, "-")))
+  data.frame(measure = q_variable,
+             normal_n = length(q_normal), golem_n = length(q_golem),
+             normal_mean = mean(q_normal), golem_mean = mean(q_golem),
+             mean_difference = mean(q_golem) - mean(q_normal),
+             normal_median = median(q_normal), golem_median = median(q_golem),
+             U = unname(q_test$statistic), cliffs_delta = q_delta,
+             p_exact = q_test$p.value)
+}
+q_focal <- c("sincere_score", "benevolent_score", "intrusion_1")
+q_tests <- bind_rows(lapply(q_focal, q_compare))
+q_tests$p_holm <- p.adjust(q_tests$p_exact, method = "holm")
+knitr::kable(select(q_tests, measure, normal_mean, golem_mean,
+                    mean_difference, cliffs_delta, U, p_exact, p_holm), digits = 3,
+             caption = "Focal exploratory comparisons: differences are Golem minus normal")
+```
+
+R labels the rank-sum statistic `W`; for the two-sample calculation it subtracts
+the minimum possible rank sum, giving the Mann–Whitney `U` reported above.
+Holm adjustment changes the *p* values, not the original scores or effect sizes.
+Neither a small *p* value nor a large delta removes the time/order limitation.
+With four people per group, effects are unstable and the test has coarse resolution.
+For a complete 4-versus-4 comparison there are only 70 allocations of labels;
+the smallest attainable two-sided exact *p* is 2/70 = .0286 (or larger with ties).
+With three such tests, even that smallest possible *p* cannot pass Holm's first
+threshold of .05/3. The current sample therefore cannot yield a Holm-significant
+focal result with this testing plan. Describing effect sizes and uncertainty is
+more useful than treating significance as the goal.
+
+```{r q_results_text, echo=FALSE, results='asis'}
+for (q_i in seq_len(nrow(q_tests))) {
+  q_r <- q_tests[q_i, ]
+  cat(sprintf("- **%s:** normal M = %s; Golem M = %s. The observed mean difference was %s points (Golem minus normal), Cliff's delta = %s; exact p %s, Holm-adjusted p %s.\n\n",
+              q_labels[[q_r$measure]], q_fmt(q_r$normal_mean), q_fmt(q_r$golem_mean),
+              q_fmt(q_r$mean_difference), q_fmt(q_r$cliffs_delta),
+              q_p(q_r$p_exact), q_p(q_r$p_holm)))
+}
+```
+
+`r if (all(q_tests$p_holm >= .05)) "None of the three focal comparisons met the .05 threshold after Holm adjustment. This does not establish that the presentations have identical effects or that there is no difference. The report describes the observed pattern and the limited evidence available." else "At least one focal comparison fell below .05 after Holm adjustment. This remains an exploratory association between groups; fixed session order prevents a causal interpretation."`
+
+## Missing-item sensitivity check
+
+Here we repeat the same three comparisons, but require at least three valid
+items for each trust dimension. This masks only the affected dimension score;
+it does not delete the person's other responses. The primary table above uses
+the available-item means, and this table remains a sensitivity analysis
+regardless of which gives a smaller *p* value.
+
+```{r q_sensitivity}
+q_strict <- q_data
+q_strict$sincere_score[q_strict$sincere_n < 3] <- NA_real_
+q_strict$benevolent_score[q_strict$benevolent_n < 3] <- NA_real_
+q_sensitivity <- bind_rows(lapply(q_focal, q_compare, q_frame = q_strict))
+q_sensitivity$p_holm <- p.adjust(q_sensitivity$p_exact, method = "holm")
+knitr::kable(select(q_sensitivity, measure, normal_n, golem_n, mean_difference,
+                    cliffs_delta, p_exact, p_holm), digits = 3,
+             caption = "Sensitivity only: at least three valid items per trust dimension")
+```
+
+For Benevolent trust, the Golem-minus-normal mean difference is
+`r q_fmt(q_tests$mean_difference[q_tests$measure == "benevolent_score"])` in the
+available-item analysis and
+`r q_fmt(q_sensitivity$mean_difference[q_sensitivity$measure == "benevolent_score"])`
+when at least three items are required. The number of valid Golem scores changes
+from `r q_tests$golem_n[q_tests$measure == "benevolent_score"]` to
+`r q_sensitivity$golem_n[q_sensitivity$measure == "benevolent_score"]`.
+`r if (sign(q_tests$mean_difference[2]) != sign(q_sensitivity$mean_difference[2])) "The direction changes, so the apparent direction of the benevolence difference is not stable to this missing-item rule." else "The direction stays the same under this missing-item rule; the size and precision still need to be interpreted cautiously."`
+
+# Files for the group report
+
+The scored file has **one row per participant** and can be joined to a
+participant-level conversation summary using `participant`. It contains no
+timestamps, free-text responses or raw conversation text. It is still
+participant-level study data and stays in the ignored `data/` directory.
+
+```{r q_export}
+q_scored <- q_data %>%
+  select(participant, condition, sincere_score, sincere_n, benevolent_score,
+         benevolent_n, intrusion_1, intrusion_2, intrusion_3, mystical,
+         english, myth_familiarity, gender, age_group, robot_experience,
+         ai_frequency, ai_support)
+write.csv(q_scored, "data/derived/questionnaire_scored.csv", row.names = FALSE, na = "")
+write.csv(q_descriptives, "data/derived/questionnaire_descriptives.csv", row.names = FALSE)
+write.csv(q_tests, "data/derived/questionnaire_tests.csv", row.names = FALSE)
+write.csv(q_sensitivity, "data/derived/questionnaire_sensitivity.csv", row.names = FALSE)
+write.csv(q_background, "data/derived/questionnaire_background.csv", row.names = FALSE)
+ggsave("outputs/questionnaire_trust.png", q_trust_plot, width = 8, height = 4, dpi = 180)
+ggsave("outputs/questionnaire_intrusiveness.png", q_intrusion_plot, width = 9, height = 4, dpi = 180)
+ggsave("outputs/questionnaire_mystical.png", q_mystical_plot, width = 5, height = 4, dpi = 180)
+q_source_hashes <- data.frame(file = c("questionnaire.csv", "depth.csv"),
+                             md5 = unname(tools::md5sum(c("data/questionnaire.csv", "data/depth.csv"))))
+write.csv(q_source_hashes, "data/derived/input_checksums.csv", row.names = FALSE)
+```
+
+Do not join the scored questionnaire directly to the 71 conversation turns and
+then test those repeated questionnaire scores as 71 independent people. For
+participant-level correlations, first summarise conversation data to one row per
+participant, then join the two summaries. No questionnaire–conversation
+correlations are run in this component.
+
+# Interpretation and limits
+
+- The plots and descriptive tables show the scores actually observed in each group.
+- The sample is small. A single response can substantially change a group summary.
+- Normal appointments occurred first and Golem appointments later. The design
+  cannot separate condition from time/order, and demographic similarity would
+  not remove that limitation.
+- The manipulation rating measures mystical perception; it does not demonstrate
+  specific knowledge of the Golem. The keyword count is only a descriptive aid.
+- Missing-item handling, effect-size direction and the three-test family are
+  explicit so that the group can reproduce or revise the analysis consistently.
+- The supplied coding CSV provides the condition labels. The team should verify
+  the ID corrections and labels against the appointment log before submission.
+
+# References and reproducibility
+
+- Ullman, D., & Malle, B. F. (2025). *MDMT: Multi-Dimensional Measure of Trust v2.*
+  [Scale and scoring guide](https://research.clps.brown.edu/SocCogSci/Measures/MDMT_v2_%282025%29_Full_scale.pdf).
+- Malle, B. F., & Ullman, D. (2023). *Measuring human-robot trust with the MDMT
+  (Multi-Dimensional Measure of Trust).* [Paper](https://arxiv.org/abs/2311.14887).
+- R Core Team. [Wilcoxon rank-sum documentation](https://stat.ethz.ch/R-manual/R-patched/library/stats/html/wilcox.test.html)
+  and [Holm adjustment documentation](https://stat.ethz.ch/R-manual/R-patched/library/stats/html/p.adjust.html).
+
+This file is a working analysis for team review. The analysis implementation
+and explanatory draft were prepared with ChatGPT assistance; the team remains
+responsible for checking the scoring, design description and interpretation.
+
+```{r q_session_info}
+sessionInfo()
+```

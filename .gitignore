@@ -6,3 +6,12 @@
 .Ruserdata
 
 data
+
+# Local rendered reports and figures may contain participant results.
+/outputs/
+/questionnaire_analysis.html
+/questionnaire_analysis.pdf
+/questionnaire_analysis_files/
+/questionnaire_analysis_cache/
+/questionnaire_analysis.knit.md
+/questionnaire_analysis.utf8.md
