@@ -1,0 +1,103 @@
+---
+title: "Word count analysis"
+author: "Group 7"
+output: pdf_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(fig.width = 6, fig.height = 3.5,
+                      out.width = "70%", fig.align = "center")
+```
+
+## Load libraries and data
+
+```{r, message=FALSE}
+library(tidyverse)
+library(rstatix)
+
+dat <- read_csv("data/depth.csv", show_col_types = FALSE) %>%
+  mutate(condition = factor(condition, levels = c("normal", "golem")))
+
+nrow(dat)
+dat %>% count(participant, condition)
+dat %>% count(is_first_answer)
+dat %>% count(condition, after_generic)
+```
+
+## Word count per participant
+
+```{r}
+# Three data scopes
+scopes <- bind_rows(
+  dat %>% filter(is_first_answer) %>% mutate(scope = "1. First answers"),
+  dat %>% mutate(scope = "2. All answers"),
+  dat %>% filter(!after_generic) %>% mutate(scope = "3. Excl. generic follow-ups")
+)
+
+# Mean word count per participant and scope
+wc_person <- scopes %>%
+  group_by(scope, participant, condition) %>%
+  summarise(n_answers = n(),
+            mean_words = mean(words_clean),
+            .groups = "drop")
+
+wc_person %>% print(n = Inf)
+```
+
+## Descriptive statistics
+
+```{r}
+wc_person %>%
+  group_by(scope, condition) %>%
+  summarise(n = n(),
+            median = median(mean_words),
+            mean = mean(mean_words),
+            sd = sd(mean_words),
+            min = min(mean_words),
+            max = max(mean_words),
+            .groups = "drop") %>%
+  mutate(across(median:max, ~ round(.x, 1)))
+```
+
+```{r, fig.width = 8}
+wc_person %>%
+  ggplot(aes(x = condition, y = mean_words, fill = condition)) +
+  geom_boxplot(alpha = 0.5, outlier.shape = NA) +
+  geom_point(size = 2) +
+  facet_wrap(~ scope) +
+  labs(x = "Condition", y = "Mean words per answer (fillers removed)") +
+  theme(legend.position = "none")
+```
+
+## Normality check
+
+```{r}
+wc_person %>%
+  group_by(scope, condition) %>%
+  shapiro_test(mean_words)
+```
+
+Shapiro–Wilk tests were used to check whether participants' mean word counts were normally distributed within each condition. In the normal condition, word counts deviated from normality for all answers (W = 0.65, p = .003) and after excluding generic follow-ups (W = 0.65, p = .003), mainly because one participant (P04) gave much shorter answers than the others. For first answers, neither condition deviated significantly from normality (normal: p = .874; golem: p = .177). However, with only four participants per condition, the Shapiro–Wilk test has very little power, so a non-significant result does not show that the data are normally distributed. Mann–Whitney U tests were therefore used for all three data scopes, which also keeps the results directly comparable across scopes.
+
+## Mann-Whitney U tests
+
+```{r}
+wc_person %>%
+  group_by(scope) %>%
+  wilcox_test(mean_words ~ condition) %>%
+  add_significance()
+
+wc_person %>%
+  group_by(scope) %>%
+  wilcox_effsize(mean_words ~ condition)
+```
+
+Mann–Whitney U tests showed no significant difference in word count between the two conditions for first answers (W = 10, p = .686, r = 0.20), all answers (W = 9, p = .886, r = 0.10), or after excluding generic follow-ups (W = 9, p = .886, r = 0.10). All effect sizes were small.
+
+## Conclusion
+
+Descriptively, participants in the normal condition said more per answer than participants in the Golem condition across all three data scopes (medians 31.3–31.4 vs. 17.1–22.7 words). However, the conditions overlapped considerably, and Mann–Whitney U tests found no significant differences, with small effect sizes. Mythological framing therefore did not measurably change the amount of self-disclosure in this sample.
+
+The group difference was smallest for first answers, which respond to identical protocol questions in both conditions, and largest for all answers. Excluding answers that followed the generic follow-up ("Could you tell me a little more about that?") narrowed the gap (Golem median from 17.1 to 20.3 words). This suggests that part of the lower word count in the Golem condition came from the uneven distribution of generic follow-ups (8 in the Golem vs. 1 in the normal condition), caused by API failures rather than by the framing itself.
+
+With four participants per condition, the analysis has very low statistical power, so these results should be treated as exploratory: the absence of a significant difference does not show that the conditions are equivalent.
